@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lap playback</title>
+$style
+<style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 15px system-ui, sans-serif; color: #f5f8fc; }
+    main { padding: 14px; background: #111822; border-radius: 14px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 7px; }
+    button {
+        font: inherit; color: inherit; background: #233247; border: 1px solid #526783;
+        padding: 7px 11px; border-radius: 7px; cursor: pointer;
+    }
+    button:disabled { opacity: .45; cursor: default; }
+    .timeline { display: grid; gap: 4px; margin: 12px 0 14px; }
+    input[type="range"] { width: 100%; margin: 0; accent-color: #52e8a4; }
+    .plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 345px), 1fr)); gap: 12px; }
+    figure { margin: 12px 0 0; background: #192433; border-radius: 10px; padding: 10px; }
+    figcaption { font-weight: 650; }
+    canvas { display: block; width: 100%; height: auto; }
+    details { margin-top: 12px; overflow-x: auto; }
+    summary { cursor: pointer; }
+    table { border-collapse: collapse; margin-top: 8px; }
+    th, td { text-align: left; padding: 5px 9px; border-bottom: 1px solid #3b4a5c; }
+</style>
+</head>
+<body>
+<main>
+    <div class="controls" aria-label="Playback controls" role="group">
+        <button id="rewind">Rewind 5 s</button>
+        <button id="play">Play</button>
+        <button id="pause" disabled>Pause</button>
+        <button id="forward">Fast Forward 5 s</button>
+    </div>
+    <div class="timeline">
+        <label for="scrubber">Lap distance <output id="distance">0 m</output></label>
+        <input type="range" id="scrubber" min="0" step="any" value="0">
+    </div>
+    $dials
+    <div class="plots">
+        <figure>
+            <figcaption>Track position</figcaption>
+            <canvas id="track" width="800" height="400">Track position</canvas>
+        </figure>
+        <figure>
+            <figcaption>Speed trace (km/h)</figcaption>
+            <canvas id="speed" width="800" height="400">Speed trace by lap distance</canvas>
+        </figure>
+    </div>
+    <details id="readout" hidden>
+        <summary>Recorded telemetry at this distance</summary>
+        <table id="samples"></table>
+    </details>
+</main>
+<script type="application/json" id="lap-data">$data</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const {drivers, elapsed, maxDistance, readoutChannels} = JSON.parse(byId("lap-data").textContent);
+const reference = drivers[0].samples.Distance;
+const scrubber = byId("scrubber");
+const playButton = byId("play");
+const pauseButton = byId("pause");
+const distanceLabel = byId("distance");
+const track = byId("track").getContext("2d");
+const speedChart = byId("speed").getContext("2d");
+const integer = new Intl.NumberFormat(undefined, {maximumFractionDigits: 0});
+scrubber.max = maxDistance;
+const readout = byId("readout");
+readout.hidden = readoutChannels.length === 0;
+const readoutRows = readoutChannels.map(channel => {
+    const row = byId("samples").insertRow();
+    const label = document.createElement("th");
+    label.scope = "row";
+    label.textContent = channel;
+    row.append(label);
+    return drivers.map(() => row.insertCell());
+});
+if (!readout.hidden) {
+    const heading = byId("samples").createTHead().insertRow();
+    for (const title of ["Channel", ...drivers.map(driver => driver.name)]) {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = title;
+        heading.append(cell);
+    }
+}
+
+const cards = Array.from(document.querySelectorAll(".replay-dash"), card => ({
+    card,
+    gear: card.querySelector("[data-gear]"),
+    rpm: card.querySelector("[data-rpm]"),
+    speed: card.querySelector("[data-speed]"),
+    throttle: card.querySelector("[data-throttle]"),
+    brake: card.querySelector("[data-brake]"),
+}));
+
+function bracket(axis, target) {
+    let lower = 0;
+    let upper = axis.length - 1;
+    if (target <= axis[lower]) return [lower, lower, 0];
+    if (target >= axis[upper]) return [upper, upper, 0];
+    while (upper - lower > 1) {
+        const middle = (lower + upper) >>> 1;
+        if (axis[middle] <= target) lower = middle;
+        else upper = middle;
+    }
+    return [lower, upper, (target - axis[lower]) / (axis[upper] - axis[lower])];
+}
+
+function interpolate(values, [lower, upper, fraction]) {
+    const start = values[lower];
+    const end = values[upper];
+    if (!Number.isFinite(start)) return null;
+    if (!Number.isFinite(end)) return start;
+    return start + (end - start) * fraction;
+}
+
+function makePath(xs, ys, project) {
+    const path = new Path2D();
+    let started = false;
+    for (let i = 0; i < xs.length; i++) {
+        if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) {
+            started = false;
+            continue;
+        }
+        const [x, y] = project(xs[i], ys[i]);
+        if (started) path.lineTo(x, y);
+        else path.moveTo(x, y);
+        started = true;
+    }
+    return path;
+}
+
+const xs = drivers.flatMap(({samples}) => samples.X).filter(Number.isFinite);
+const ys = drivers.flatMap(({samples}) => samples.Y).filter(Number.isFinite);
+const xMin = Math.min(...xs);
+const xMax = Math.max(...xs);
+const yMin = Math.min(...ys);
+const yMax = Math.max(...ys);
+const scale = Math.min(730 / Math.max(xMax - xMin, 1), 340 / Math.max(yMax - yMin, 1));
+const projectTrack = (x, y) => [
+    400 + (x - (xMin + xMax) / 2) * scale,
+    200 - (y - (yMin + yMax) / 2) * scale,
+];
+const speedMax = Math.max(100, ...drivers.flatMap(({samples}) => samples.Speed).filter(Number.isFinite));
+const speedLimit = Math.ceil(speedMax / 50) * 50;
+const traceDistance = Math.max(...drivers.map(({samples}) => samples.Distance.at(-1)));
+const projectSpeed = (distance, speed) => [58 + distance / traceDistance * 712, 350 - speed / speedLimit * 320];
+const paths = drivers.map(({samples, color}) => ({
+    color,
+    track: makePath(samples.X, samples.Y, projectTrack),
+    speed: makePath(samples.Distance, samples.Speed, projectSpeed),
+}));
+const trackBackground = document.createElement("canvas");
+const speedBackground = document.createElement("canvas");
+for (const layer of [trackBackground, speedBackground]) {
+    layer.width = 800;
+    layer.height = 400;
+}
+const endTime = interpolate(elapsed, bracket(reference, maxDistance));
+let time = 0;
+let start = null;
+let frame = 0;
+
+function setText(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+}
+
+function drawBackgrounds() {
+    const map = trackBackground.getContext("2d");
+    const chart = speedBackground.getContext("2d");
+    chart.font = "22px system-ui";
+    chart.fillStyle = "#bfcbd9";
+    for (let tick = 0; tick <= 4; tick++) {
+        const speed = speedLimit * tick / 4;
+        const [, y] = projectSpeed(0, speed);
+        chart.fillText(integer.format(speed), 5, y + 6);
+        chart.fillStyle = "#3b4a5c";
+        chart.fillRect(58, y, 712, 1);
+        chart.fillStyle = "#bfcbd9";
+    }
+    chart.fillText("0 m", 58, 382);
+    chart.textAlign = "right";
+    chart.fillText(integer.format(traceDistance) + " m", 770, 382);
+    for (const path of paths) {
+        map.strokeStyle = path.color;
+        map.lineWidth = 3;
+        map.stroke(path.track);
+        chart.strokeStyle = path.color;
+        chart.lineWidth = 3;
+        chart.stroke(path.speed);
+    }
+}
+
+function draw() {
+    const distance = Math.min(maxDistance, interpolate(reference, bracket(elapsed, time)));
+    scrubber.value = distance;
+    setText(distanceLabel, integer.format(distance) + " m");
+    track.clearRect(0, 0, 800, 400);
+    track.drawImage(trackBackground, 0, 0);
+    speedChart.clearRect(0, 0, 800, 400);
+    speedChart.drawImage(speedBackground, 0, 0);
+    const [cursor] = projectSpeed(distance, 0);
+    speedChart.fillStyle = "#edf4fa";
+    speedChart.fillRect(cursor, 24, 2, 326);
+    drivers.forEach(({samples, color}, index) => {
+        const sample = bracket(samples.Distance, distance);
+        const speed = interpolate(samples.Speed, sample);
+        const rpm = interpolate(samples.RPM, sample);
+        const throttle = interpolate(samples.Throttle, sample);
+        const gear = samples.nGear[sample[0]];
+        const brake = samples.Brake[sample[0]];
+        const card = cards[index];
+        setText(card.gear, gear === null ? "—" : gear === 0 ? "N" : String(gear));
+        setText(card.speed, speed === null ? "—" : integer.format(speed));
+        setText(card.rpm, (rpm === null ? "—" : integer.format(rpm)) + " RPM");
+        const throttleLevel = Math.min(100, Math.max(0, throttle ?? 0));
+        card.card.style.setProperty("--throttle-angle", (throttleLevel * 2.7) + "deg");
+        setText(card.throttle, throttle === null ? "Unavailable" : integer.format(throttleLevel) + "%");
+        setText(card.brake, brake === null ? "Unavailable" : brake > 0 ? "On" : "Off");
+        card.brake.parentElement.classList.toggle("replay-dash__brake--pressed", brake > 0);
+        if (readout.open) {
+            const nearest = sample[2] > 0.5 ? sample[1] : sample[0];
+            readoutChannels.forEach((channel, row) => {
+                const value = samples[channel][nearest];
+                setText(readoutRows[row][index], value === null ? "—" : String(value));
+            });
+        }
+
+        const x = interpolate(samples.X, sample);
+        const y = interpolate(samples.Y, sample);
+        if (x !== null && y !== null) {
+            track.beginPath();
+            track.arc(...projectTrack(x, y), 8, 0, Math.PI * 2);
+            track.fillStyle = color;
+            track.fill();
+            track.strokeStyle = "#111822";
+            track.lineWidth = 2;
+            track.stroke();
+        }
+    });
+}
+
+function pause() {
+    if (start !== null) time = Math.min(endTime, (performance.now() - start) / 1000);
+    start = null;
+    cancelAnimationFrame(frame);
+    playButton.disabled = false;
+    pauseButton.disabled = true;
+    draw();
+}
+
+function tick(now) {
+    if (start === null) return;
+    time = Math.min(endTime, Math.max(0, (now - start) / 1000));
+    if (time >= endTime) {
+        pause();
+        return;
+    }
+    draw();
+    frame = requestAnimationFrame(tick);
+}
+
+function seek(target) {
+    time = Math.max(0, Math.min(endTime, target));
+    if (start !== null) {
+        start = performance.now() - time * 1000;
+        if (time >= endTime) {
+            pause();
+            return;
+        }
+    }
+    draw();
+}
+
+playButton.addEventListener("click", () => {
+    if (time >= endTime) time = 0;
+    start = performance.now() - time * 1000;
+    playButton.disabled = true;
+    pauseButton.disabled = false;
+    frame = requestAnimationFrame(tick);
+});
+pauseButton.addEventListener("click", pause);
+byId("rewind").addEventListener("click", () => seek(time - 5));
+byId("forward").addEventListener("click", () => seek(time + 5));
+scrubber.addEventListener("input", () => seek(interpolate(elapsed, bracket(reference, scrubber.valueAsNumber))));
+readout.addEventListener("toggle", draw);
+drawBackgrounds();
+draw();
+</script>
+</body>
+</html>

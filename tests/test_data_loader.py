@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -17,7 +18,6 @@ class OpenF1LoaderTests(unittest.TestCase):
         data_loader.load_replay_telemetry.cache_clear()
 
         self.start = pd.Timestamp("2023-03-04T15:00:00+00:00")
-        self.sample_count = 4
         self.meeting = {
             "meeting_key": 1,
             "meeting_name": "Bahrain Grand Prix",
@@ -74,7 +74,7 @@ class OpenF1LoaderTests(unittest.TestCase):
             return tuple(self.laps)
 
         records = []
-        for index in range(self.sample_count):
+        for index in range(4):
             date = (self.start + pd.Timedelta(seconds=index * 0.3)).isoformat()
             if endpoint == "car_data":
                 records.append({
@@ -150,83 +150,29 @@ class OpenF1LoaderTests(unittest.TestCase):
             any("all recorded laps" in item.value for item in app.subheader)
         )
         self.assertEqual(len(app.dataframe), 1)
-        dashboard = app.get("html")[0].proto.body
-        self.assertIn('aria-label="VER telemetry"', dashboard)
-        self.assertIn('aria-label="LEC telemetry"', dashboard)
-        self.assertIn("<strong>Off</strong>", dashboard)
+        player = app.get("iframe")[0].proto.srcdoc
+        self.assertIn('aria-label="VER telemetry"', player)
+        self.assertIn('aria-label="LEC telemetry"', player)
+        self.assertIn('id="scrubber"', player)
+        self.assertIn('"Throttle": [70, 71, 72, 73]', player)
+        self.assertIn('"Brake": [0, 0, 100, 100]', player)
 
-        key = "qual_2023_Bahrain Grand Prix_VER_1_LEC_1"
-        scrubber = app.slider(key=f"{key}_scrubber")
-        end = scrubber.max
-        scrubber.set_value(20.0).run()
-        dashboard = app.get("html")[0].proto.body
-        self.assertIn("72%", dashboard)
-        self.assertIn("<strong>On</strong>", dashboard)
-        app.button(key=f"{key}_forward").click().run()
-        self.assertEqual(app.slider(key=f"{key}_scrubber").value, end)
-        app.button(key=f"{key}_rewind").click().run()
-        self.assertEqual(app.slider(key=f"{key}_scrubber").value, 0.0)
-        app.button(key=f"{key}_play").click().run()
-        self.assertFalse(app.button(key=f"{key}_pause").disabled)
-        app.button(key=f"{key}_pause").click().run()
-        self.assertTrue(app.button(key=f"{key}_pause").disabled)
-        self.assertFalse(app.exception, str(app.exception))
-
-    def test_replay_can_pause_finish_and_restart(self):
-        self.sample_count = 40
-        for lap in self.laps:
-            lap["lap_duration"] = 12.0
+    def test_race_and_practice_use_browser_playback(self):
         app_path = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_path)).run(timeout=10)
-        app.selectbox(key="replay_session").set_value("R").run()
-        dashboard = app.get("html")[0].proto.body
-        self.assertIn('aria-label="VER telemetry"', dashboard)
-        self.assertIn('aria-label="LEC telemetry"', dashboard)
-        self.assertIn("70%", dashboard)
-        self.assertIn("<strong>Off</strong>", dashboard)
-        slider = app.slider(key="replay_scrubber")
-        end = slider.max
-        slider.set_value(10.0).run()
-
-        app.button(key="replay_play").click().run()
-        self.assertFalse(app.button(key="replay_pause").disabled)
-        previous_distance = 10.0
-        for _ in range(3):
-            app.session_state["replay_scrubber"] = 0.0
-            app.session_state["replay_started_at"] -= 1
-            expected_start = app.session_state["replay_started_at"]
-            app.run()
-            self.assertEqual(app.session_state["replay_started_at"], expected_start)
-            distance = app.session_state["replay_distance"]
-            self.assertGreater(distance, previous_distance)
-            self.assertFalse(app.slider)
-            previous_distance = distance
-
-        app.button(key="replay_forward").click().run()
-        forward_distance = app.session_state["replay_distance"]
-        self.assertGreater(forward_distance, previous_distance)
-        app.button(key="replay_rewind").click().run()
-        self.assertLess(app.session_state["replay_distance"], forward_distance)
-        self.assertFalse(app.button(key="replay_pause").disabled)
-
-        app.button(key="replay_pause").click().run()
-        self.assertFalse(app.button(key="replay_play").disabled)
-        paused_distance = app.slider(key="replay_scrubber").value
-        app.run()
-        self.assertEqual(app.slider(key="replay_scrubber").value, paused_distance)
-
-        app.button(key="replay_play").click().run()
-        app.session_state["replay_started_at"] -= 60
-        app.run()
-        self.assertEqual(app.slider(key="replay_scrubber").value, end)
-        self.assertFalse(app.button(key="replay_play").disabled)
-        self.assertIn("<strong>On</strong>", app.get("html")[0].proto.body)
-        app.run()
-        self.assertEqual(app.slider(key="replay_scrubber").value, end)
-
-        app.button(key="replay_play").click().run()
-        self.assertLess(app.session_state["replay_distance"], end)
-        self.assertFalse(app.exception, str(app.exception))
+        for session in ("R", "FP1"):
+            with self.subTest(session=session):
+                app = AppTest.from_file(str(app_path)).run(timeout=10)
+                app.selectbox(key="replay_session").set_value(session).run()
+                self.assertFalse(app.exception, str(app.exception))
+                player = app.get("iframe")[0].proto.srcdoc
+                self.assertIn('aria-label="VER telemetry"', player)
+                self.assertIn('aria-label="LEC telemetry"', player)
+                self.assertIn('id="play"', player)
+                self.assertIn('id="pause"', player)
+                self.assertIn('id="forward"', player)
+                self.assertIn('id="rewind"', player)
+                payload, _, _ = player.split('id="lap-data">', 1)[1].partition("</script>")
+                self.assertEqual(json.loads(payload)["drivers"][0]["samples"]["Distance"], [0, 10, 20])
 
 
 if __name__ == "__main__":

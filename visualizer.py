@@ -1,7 +1,9 @@
 
 from html import escape
+import json
+from pathlib import Path
+from string import Template
 
-import pandas as pd
 import plotly.graph_objects as go
 
 _REPLAY_DASHBOARD_STYLE = """
@@ -72,47 +74,61 @@ _REPLAY_DASHBOARD_STYLE = """
 """
 
 
-def telemetry_dashboard_html(driver_samples):
+def lap_player_html(drivers, elapsed, max_distance, readout_channels=()):
+    channels = list(dict.fromkeys((
+        "Distance", "X", "Y", "Speed", "Throttle", "RPM", "nGear", "Brake", *readout_channels
+    )))
+    payload = {
+        "maxDistance": max_distance,
+        "elapsed": list(elapsed),
+        "readoutChannels": list(readout_channels),
+        "drivers": [
+            {
+                "name": driver,
+                "color": color,
+                "samples": {
+                    channel: json.loads(values.to_json(orient="values", double_precision=15))
+                    for channel, values in telemetry.reindex(columns=channels).items()
+                },
+            }
+            for driver, color, telemetry in drivers
+        ],
+    }
+    # Keep telemetry inside a JSON script block even if a future channel contains text.
+    data = json.dumps(payload, allow_nan=False).replace("<", "\\u003c")
+    template = Path(__file__).with_name("lap_player.html").read_text(encoding="utf-8")
+    return Template(template).substitute(
+        style=_REPLAY_DASHBOARD_STYLE,
+        dials=telemetry_dials_html(drivers),
+        data=data,
+    )
+
+
+def telemetry_dials_html(drivers):
     cards = []
-    for driver, color, row in driver_samples:
-        throttle = row.get("Throttle")
-        brake = row.get("Brake")
-        gear = row.get("nGear")
-        rpm = row.get("RPM")
-        speed = row.get("Speed")
-
-        throttle_level = float(throttle) if pd.notna(throttle) else 0.0
-        throttle_level = min(100.0, max(0.0, throttle_level))
-        throttle_text = f"{throttle_level:.0f}%" if pd.notna(throttle) else "Unavailable"
-        brake_pressed = pd.notna(brake) and brake > 0
-        brake_text = ("On" if brake_pressed else "Off") if pd.notna(brake) else "Unavailable"
-        brake_class = " replay-dash__brake--pressed" if brake_pressed else ""
-        gear_text = ("N" if gear == 0 else f"{gear:.0f}") if pd.notna(gear) else "—"
-        rpm_text = f"{rpm:,.0f}" if pd.notna(rpm) else "—"
-        speed_text = f"{speed:.0f}" if pd.notna(speed) else "—"
-
+    for driver, color, _ in drivers:
         cards.append(f"""
 <section class="replay-dash" aria-label="{escape(driver)} telemetry"
-    style="--driver-color: {color}; --throttle-angle: {throttle_level * 2.7:.1f}deg">
+    style="--driver-color: {color}; --throttle-angle: 0deg">
     <div class="replay-dash__driver">{escape(driver)}</div>
     <div class="replay-dash__dial">
         <div class="replay-dash__face">
             <span class="replay-dash__label">Gear</span>
-            <strong class="replay-dash__gear">{gear_text}</strong>
-            <span class="replay-dash__rpm">{rpm_text} RPM</span>
-            <strong class="replay-dash__speed">{speed_text}</strong>
+            <strong class="replay-dash__gear" data-gear>—</strong>
+            <span class="replay-dash__rpm" data-rpm>— RPM</span>
+            <strong class="replay-dash__speed" data-speed>—</strong>
             <span class="replay-dash__label">km/h</span>
         </div>
     </div>
     <div class="replay-dash__pedals">
         <div class="replay-dash__pedal"><span>Throttle</span>
-            <strong class="replay-dash__throttle">{throttle_text}</strong></div>
-        <div class="replay-dash__pedal{brake_class}"><span>Brake</span>
-            <strong>{brake_text}</strong></div>
+            <strong class="replay-dash__throttle" data-throttle>—</strong></div>
+        <div class="replay-dash__pedal"><span>Brake</span>
+            <strong data-brake>—</strong></div>
     </div>
 </section>
 """)
-    return _REPLAY_DASHBOARD_STYLE + '<div class="replay-dashboards">' + "".join(cards) + "</div>"
+    return '<div class="replay-dashboards">' + "".join(cards) + "</div>"
 
 
 def plot_speed_comparison(df, driver_1, driver_2, gp, year):
