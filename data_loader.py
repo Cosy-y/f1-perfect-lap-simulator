@@ -12,6 +12,54 @@ os.makedirs('f1_cache', exist_ok=True)
 fastf1.Cache.enable_cache('f1_cache')
 
 @lru_cache(maxsize=8)
+def load_qualifying_session(year, gp):
+    session = fastf1.get_session(year, gp, "Q")
+    session.load(telemetry=True, laps=True, weather=False, messages=False)
+    return session
+
+
+def get_qualifying_phase_laps(session, phase):
+    phase_index = {"Q1": 0, "Q2": 1, "Q3": 2}.get(phase)
+    if phase_index is None:
+        raise ValueError(f"Unsupported qualifying phase: {phase}")
+
+    return session.laps.split_qualifying_sessions()[phase_index]
+
+
+def get_qualifying_lap_choices(phase_laps, driver_code):
+    if phase_laps is None:
+        return []
+
+    driver_laps = phase_laps.pick_driver(driver_code)
+    driver_laps = driver_laps[driver_laps["LapTime"].notna()]
+    choices = []
+    for lap_index, lap in driver_laps.iterlaps():
+        lap_number = lap["LapNumber"]
+        if pd.isna(lap_number):
+            continue
+
+        lap_time = lap["LapTime"].total_seconds()
+        deleted = lap.get("Deleted", False)
+        deleted_label = " (deleted)" if pd.notna(deleted) and deleted else ""
+        choices.append(
+            (
+                int(lap_index),
+                f"Lap {int(lap_number)} - {lap_time:.3f}s{deleted_label}",
+            )
+        )
+    return choices
+
+
+def get_qualifying_lap_telemetry(phase_laps, lap_index):
+    lap = phase_laps.loc[lap_index]
+    telemetry = lap.get_telemetry()
+    if telemetry.empty or "Distance" not in telemetry:
+        raise ValueError(f"No telemetry is available for lap {lap_index}.")
+    telemetry = telemetry.sort_values("Distance").reset_index(drop=True)
+    return lap, telemetry
+
+
+@lru_cache(maxsize=8)
 def load_replay_telemetry(year, gp, session_type, driver_1_code, driver_2_code):
     print(f"Loading replay data for {year} {gp} ({session_type})...")
     session = fastf1.get_session(year, gp, session_type)
