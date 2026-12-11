@@ -1,4 +1,7 @@
 # app.py
+from time import monotonic
+
+import numpy as np
 import streamlit as st
 import plotly.graph_objects as go
 from plotly.colors import qualitative
@@ -260,6 +263,7 @@ else:
     load_clicked = st.sidebar.button("Initialize Replay Session", key="init_replay")
 
 if session_type == "Q":
+    st.session_state.pop("replay_started_at", None)
     requested_session = (year, gp.strip())
     if load_qualifying_clicked or "qualifying_session" not in st.session_state:
         with st.spinner("Loading qualifying laps and telemetry..."):
@@ -299,33 +303,67 @@ if load_clicked or "replay_df" not in st.session_state:
             st.session_state["replay_df"] = df
             st.session_state["d1"] = driver_1.strip().upper()
             st.session_state["d2"] = driver_2.strip().upper()
+            st.session_state.pop("replay_started_at", None)
+            st.session_state["replay_distance"] = 0.0
             st.success("Replay session initialized successfully!")
         except Exception as e:
             st.error(f"Initialization error: {e}")
 
-# If data is loaded, render the interactive replay controls
-if "replay_df" in st.session_state:
-    df = st.session_state["replay_df"]
-    d1 = st.session_state["d1"]
-    d2 = st.session_state["d2"]
+def render_replay(df, d1, d2):
+    distances = df["Distance"].to_numpy()
+    max_dist = float(distances[-1])
+    if max_dist <= 0:
+        st.warning("This replay has too little distance data for playback.")
+        return
 
-    max_dist = float(df['Distance'].max())
+    # Estimate elapsed time along the distance grid using Driver 1's speed.
+    speed = df[f"{d1}_Speed"].to_numpy() / 3.6
+    segment_speed = np.maximum((speed[:-1] + speed[1:]) / 2, 1.0)
+    elapsed = np.r_[0.0, np.cumsum(np.diff(distances) / segment_speed)]
     
     st.divider()
     st.subheader("📍 Lap Replay Scrubber")
     
-    # Interactive Slider acting as the timeline scrubber
+    state = st.session_state
+    state.setdefault("replay_distance", 0.0)
+    started_at = state.get("replay_started_at")
+    if st.button("Pause" if started_at is not None else "Play", key="replay_play_pause"):
+        if started_at is None:
+            if state.replay_distance >= max_dist:
+                state.replay_distance = 0.0
+            state.replay_started_at = monotonic() - np.interp(
+                state.replay_distance, distances, elapsed
+            )
+        else:
+            state.pop("replay_started_at")
+        st.rerun()
+
+    if started_at is not None:
+        playback_time = monotonic() - started_at
+        if playback_time >= elapsed[-1]:
+            state.replay_distance = max_dist
+            state.pop("replay_started_at")
+            st.rerun()
+        index = np.searchsorted(elapsed, playback_time, side="right") - 1
+        state.replay_distance = float(distances[max(0, index)])
+
+    def seek():
+        if "replay_started_at" in state:
+            state.replay_started_at = monotonic() - np.interp(
+                state.replay_distance, distances, elapsed
+            )
+
     current_distance = st.slider(
         "Drag to scrub through lap distance (meters):", 
         min_value=0.0, 
         max_value=max_dist, 
-        value=0.0, 
         step=10.0,
-        key="replay_distance"
+        key="replay_distance",
+        on_change=seek,
     )
 
     # Find the row closest to the slider position
-    current_row = df.iloc[(df['Distance'] - current_distance).abs().argsort()[:1]].iloc[0]
+    current_row = df.iloc[np.abs(distances - current_distance).argmin()]
 
     # Display Live Metrics at current distance point
     m1, m2, m3 = st.columns(3)
@@ -385,3 +423,13 @@ if "replay_df" in st.session_state:
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
         )
         st.plotly_chart(fig_speed, use_container_width=True)
+
+
+if "replay_df" in st.session_state:
+    playback_interval = 0.25 if "replay_started_at" in st.session_state else None
+    replay_fragment = st.fragment(render_replay, run_every=playback_interval)
+    replay_fragment(
+        st.session_state["replay_df"],
+        st.session_state["d1"],
+        st.session_state["d2"],
+    )

@@ -17,6 +17,7 @@ class OpenF1LoaderTests(unittest.TestCase):
         data_loader.load_replay_telemetry.cache_clear()
 
         self.start = pd.Timestamp("2023-03-04T15:00:00+00:00")
+        self.sample_count = 4
         self.meeting = {
             "meeting_key": 1,
             "meeting_name": "Bahrain Grand Prix",
@@ -73,7 +74,7 @@ class OpenF1LoaderTests(unittest.TestCase):
             return tuple(self.laps)
 
         records = []
-        for index in range(4):
+        for index in range(self.sample_count):
             date = (self.start + pd.Timedelta(seconds=index * 0.3)).isoformat()
             if endpoint == "car_data":
                 records.append({
@@ -145,6 +146,38 @@ class OpenF1LoaderTests(unittest.TestCase):
             any("all recorded laps" in item.value for item in app.subheader)
         )
         self.assertEqual(len(app.dataframe), 1)
+
+    def test_replay_can_pause_finish_and_restart(self):
+        self.sample_count = 40
+        for lap in self.laps:
+            lap["lap_duration"] = 12.0
+        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        app = AppTest.from_file(str(app_path)).run(timeout=10)
+        app.selectbox(key="replay_session").set_value("R").run()
+        slider = app.slider(key="replay_distance")
+        end = slider.max
+        slider.set_value(10.0).run()
+
+        app.button(key="replay_play_pause").click().run()
+        self.assertEqual(app.button(key="replay_play_pause").label, "Pause")
+        app.session_state["replay_started_at"] -= 2
+        app.run()
+        self.assertGreater(app.slider(key="replay_distance").value, 10.0)
+        app.button(key="replay_play_pause").click().run()
+        self.assertEqual(app.button(key="replay_play_pause").label, "Play")
+        paused_distance = app.slider(key="replay_distance").value
+        app.run()
+        self.assertEqual(app.slider(key="replay_distance").value, paused_distance)
+
+        app.button(key="replay_play_pause").click().run()
+        app.session_state["replay_started_at"] -= 60
+        app.run()
+        self.assertEqual(app.slider(key="replay_distance").value, end)
+        self.assertEqual(app.button(key="replay_play_pause").label, "Play")
+
+        app.button(key="replay_play_pause").click().run()
+        self.assertLess(app.slider(key="replay_distance").value, end)
+        self.assertFalse(app.exception, str(app.exception))
 
 
 if __name__ == "__main__":
