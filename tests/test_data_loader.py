@@ -163,30 +163,42 @@ class OpenF1LoaderTests(unittest.TestCase):
         self.assertIn('aria-label="LEC telemetry"', dashboard)
         self.assertIn("70%", dashboard)
         self.assertIn("<strong>Off</strong>", dashboard)
-        slider = app.slider(key="replay_distance")
+        slider = app.slider(key="replay_scrubber")
         end = slider.max
         slider.set_value(10.0).run()
 
         app.button(key="replay_play_pause").click().run()
         self.assertEqual(app.button(key="replay_play_pause").label, "Pause")
-        app.session_state["replay_started_at"] -= 2
-        app.run()
-        self.assertGreater(app.slider(key="replay_distance").value, 10.0)
+        previous_distance = 10.0
+        for _ in range(3):
+            app.session_state["replay_scrubber"] = 0.0
+            app.session_state["replay_started_at"] -= 1
+            expected_start = app.session_state["replay_started_at"]
+            app.run()
+            self.assertEqual(app.session_state["replay_started_at"], expected_start)
+            distance = app.session_state["replay_distance"]
+            self.assertGreater(distance, previous_distance)
+            self.assertFalse(app.slider)
+            previous_distance = distance
+
         app.button(key="replay_play_pause").click().run()
         self.assertEqual(app.button(key="replay_play_pause").label, "Play")
-        paused_distance = app.slider(key="replay_distance").value
+        paused_distance = app.slider(key="replay_scrubber").value
+        self.assertEqual(paused_distance, previous_distance)
         app.run()
-        self.assertEqual(app.slider(key="replay_distance").value, paused_distance)
+        self.assertEqual(app.slider(key="replay_scrubber").value, paused_distance)
 
         app.button(key="replay_play_pause").click().run()
         app.session_state["replay_started_at"] -= 60
         app.run()
-        self.assertEqual(app.slider(key="replay_distance").value, end)
+        self.assertEqual(app.slider(key="replay_scrubber").value, end)
         self.assertEqual(app.button(key="replay_play_pause").label, "Play")
         self.assertIn("<strong>On</strong>", app.get("html")[0].proto.body)
+        app.run()
+        self.assertEqual(app.slider(key="replay_scrubber").value, end)
 
         app.button(key="replay_play_pause").click().run()
-        self.assertLess(app.slider(key="replay_distance").value, end)
+        self.assertLess(app.session_state["replay_distance"], end)
         self.assertFalse(app.exception, str(app.exception))
 
 

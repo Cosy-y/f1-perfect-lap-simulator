@@ -310,7 +310,7 @@ if load_clicked or "replay_df" not in st.session_state:
         except Exception as e:
             st.error(f"Initialization error: {e}")
 
-def render_replay(df, d1, d2):
+def show_replay(df, d1, d2):
     distances = df["Distance"].to_numpy()
     max_dist = float(distances[-1])
     if max_dist <= 0:
@@ -321,15 +321,15 @@ def render_replay(df, d1, d2):
     speed = df[f"{d1}_Speed"].to_numpy() / 3.6
     segment_speed = np.maximum((speed[:-1] + speed[1:]) / 2, 1.0)
     elapsed = np.r_[0.0, np.cumsum(np.diff(distances) / segment_speed)]
-    
+
     st.divider()
     st.subheader("📍 Lap Replay Scrubber")
-    
+
     state = st.session_state
     state.setdefault("replay_distance", 0.0)
-    started_at = state.get("replay_started_at")
-    if st.button("Pause" if started_at is not None else "Play", key="replay_play_pause"):
-        if started_at is None:
+
+    def toggle_playback():
+        if state.get("replay_started_at") is None:
             if state.replay_distance >= max_dist:
                 state.replay_distance = 0.0
             state.replay_started_at = monotonic() - np.interp(
@@ -337,7 +337,21 @@ def render_replay(df, d1, d2):
             )
         else:
             state.pop("replay_started_at")
-        st.rerun()
+
+    playing = state.get("replay_started_at") is not None
+    st.button(
+        "Pause" if playing else "Play",
+        key="replay_play_pause",
+        on_click=toggle_playback,
+    )
+    replay_fragment = st.fragment(render_replay, run_every=0.25 if playing else None)
+    replay_fragment(df, d1, d2, distances, elapsed)
+
+
+def render_replay(df, d1, d2, distances, elapsed):
+    state = st.session_state
+    max_dist = float(distances[-1])
+    started_at = state.get("replay_started_at")
 
     if started_at is not None:
         playback_time = monotonic() - started_at
@@ -347,24 +361,27 @@ def render_replay(df, d1, d2):
             st.rerun()
         index = np.searchsorted(elapsed, playback_time, side="right") - 1
         state.replay_distance = float(distances[max(0, index)])
+        st.progress(state.replay_distance / max_dist, text="Lap playback")
+        st.caption("Pause to scrub to a different point.")
+    else:
+        # Keep browser widget updates separate from the playback clock and position.
+        state.replay_scrubber = state.replay_distance
 
-    def seek():
-        if "replay_started_at" in state:
-            state.replay_started_at = monotonic() - np.interp(
-                state.replay_distance, distances, elapsed
-            )
+        def seek():
+            if state.get("replay_started_at") is None:
+                state.replay_distance = state.replay_scrubber
 
-    current_distance = st.slider(
-        "Drag to scrub through lap distance (meters):", 
-        min_value=0.0, 
-        max_value=max_dist, 
-        step=10.0,
-        key="replay_distance",
-        on_change=seek,
-    )
+        st.slider(
+            "Scrub through lap distance (meters)",
+            min_value=0.0,
+            max_value=max_dist,
+            step=10.0,
+            key="replay_scrubber",
+            on_change=seek,
+        )
 
     # Find the row closest to the slider position
-    current_row = df.iloc[np.abs(distances - current_distance).argmin()]
+    current_row = df.iloc[np.abs(distances - state.replay_distance).argmin()]
 
     st.html(replay_dashboard_html(current_row, d1, d2))
     st.caption(
@@ -427,9 +444,7 @@ def render_replay(df, d1, d2):
 
 
 if "replay_df" in st.session_state:
-    playback_interval = 0.25 if "replay_started_at" in st.session_state else None
-    replay_fragment = st.fragment(render_replay, run_every=playback_interval)
-    replay_fragment(
+    show_replay(
         st.session_state["replay_df"],
         st.session_state["d1"],
         st.session_state["d2"],
