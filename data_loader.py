@@ -3,6 +3,7 @@ import os
 import pandas as pd
 import numpy as np
 import fastf1
+from functools import lru_cache
 
 # Create cache directory if it doesn't exist
 os.makedirs('f1_cache', exist_ok=True)
@@ -10,6 +11,7 @@ os.makedirs('f1_cache', exist_ok=True)
 # Enable cache to speed up repeated runs
 fastf1.Cache.enable_cache('f1_cache')
 
+@lru_cache(maxsize=8)
 def load_replay_telemetry(year, gp, session_type, driver_1_code, driver_2_code):
     print(f"Loading replay data for {year} {gp} ({session_type})...")
     session = fastf1.get_session(year, gp, session_type)

@@ -22,13 +22,19 @@ driver_2 = col2.text_input("Driver 2", "LEC", key="replay_d2")
 # Load button
 load_clicked = st.sidebar.button("Initialize Replay Session", key="init_replay")
 
-if "replay_data" not in st.session_state or load_clicked:
+if load_clicked or "replay_df" not in st.session_state:
     with st.spinner("Fetching high-frequency telemetry and track geometry..."):
         try:
-            df, lap1, lap2, session = load_replay_telemetry(year, gp, session_type, driver_1, driver_2)
+            df, lap1, lap2, session = load_replay_telemetry(
+                year,
+                gp.strip(),
+                session_type,
+                driver_1.strip().upper(),
+                driver_2.strip().upper(),
+            )
             st.session_state["replay_df"] = df
-            st.session_state["d1"] = driver_1
-            st.session_state["d2"] = driver_2
+            st.session_state["d1"] = driver_1.strip().upper()
+            st.session_state["d2"] = driver_2.strip().upper()
             st.success("Replay session initialized successfully!")
         except Exception as e:
             st.error(f"Initialization error: {e}")
@@ -50,7 +56,8 @@ if "replay_df" in st.session_state:
         min_value=0.0, 
         max_value=max_dist, 
         value=0.0, 
-        step=10.0
+        step=10.0,
+        key="replay_distance"
     )
 
     # Find the row closest to the slider position
