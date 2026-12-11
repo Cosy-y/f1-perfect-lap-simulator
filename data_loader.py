@@ -15,6 +15,25 @@ fastf1.Cache.enable_cache('f1_cache')
 def load_qualifying_session(year, gp):
     session = fastf1.get_session(year, gp, "Q")
     session.load(telemetry=True, laps=True, weather=False, messages=False)
+
+    try:
+        qualifying_phases = session.laps.split_qualifying_sessions()
+    except fastf1.exceptions.DataNotLoadedError as error:
+        raise RuntimeError(
+            "FastF1 could not load qualifying lap and session-status data. "
+            "Check the F1_USERNAME and F1_PASSWORD Streamlit secrets and "
+            "F1 timing service access."
+        ) from error
+
+    has_qualifying_laps = any(
+        phase_laps is not None and not phase_laps.empty
+        for phase_laps in qualifying_phases
+    )
+    if not has_qualifying_laps:
+        raise RuntimeError(
+            f"FastF1 returned no qualifying laps for {year} {gp}."
+        )
+
     return session
 
 

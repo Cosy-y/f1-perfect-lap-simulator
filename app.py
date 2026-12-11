@@ -1,4 +1,5 @@
 # app.py
+import os
 import streamlit as st
 import plotly.graph_objects as go
 from plotly.colors import qualitative
@@ -10,6 +11,19 @@ from data_loader import (
     load_qualifying_session,
     load_replay_telemetry,
 )
+
+
+def configure_fastf1_credentials():
+    try:
+        secrets = st.secrets
+        username = secrets.get("F1_USERNAME")
+        password = secrets.get("F1_PASSWORD")
+    except FileNotFoundError:
+        return
+
+    if username and password:
+        os.environ["F1_USERNAME"] = str(username)
+        os.environ["F1_PASSWORD"] = str(password)
 
 
 def render_qualifying_comparison(session, year, gp, phase):
@@ -269,6 +283,7 @@ else:
 if session_type == "Q":
     requested_session = (year, gp.strip())
     if load_qualifying_clicked or "qualifying_session" not in st.session_state:
+        configure_fastf1_credentials()
         with st.spinner("Loading qualifying laps and telemetry..."):
             try:
                 previous_session_key = st.session_state.get("qualifying_session_key")
