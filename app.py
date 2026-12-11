@@ -12,7 +12,9 @@ from data_loader import (
     load_qualifying_session,
     load_replay_telemetry,
 )
-from visualizer import replay_dashboard_html
+from visualizer import telemetry_dashboard_html
+
+BRAKE_TELEMETRY_NOTE = "OpenF1 records whether the brake is pressed. Brake pressure is unavailable."
 
 
 def render_qualifying_comparison(session, year, gp):
@@ -141,11 +143,14 @@ def render_qualifying_comparison(session, year, gp):
         key=f"qual_distance_{year}_{gp}_{selection_key}",
     )
 
+    colors = qualitative.Plotly
+    driver_samples = []
     selected_summaries = []
-    for selected_lap in selected_laps:
+    for index, selected_lap in enumerate(selected_laps):
         telemetry = selected_lap["telemetry"]
         current_index = (telemetry["Distance"] - current_distance).abs().idxmin()
         current_row = telemetry.loc[current_index]
+        driver_samples.append((selected_lap["driver"], colors[index % len(colors)], current_row))
         summary = {
             "Driver": selected_lap["driver"],
             "Lap": selected_lap["lap_number"],
@@ -157,29 +162,27 @@ def render_qualifying_comparison(session, year, gp):
         selected_summaries.append(summary)
 
     st.subheader("Qualifying telemetry comparison (all recorded laps)")
+    st.html(telemetry_dashboard_html(driver_samples))
+    st.caption(BRAKE_TELEMETRY_NOTE)
     st.dataframe(pd.DataFrame(selected_summaries), use_container_width=True)
 
-    colors = qualitative.Plotly
     fig_map = go.Figure()
-    for index, selected_lap in enumerate(selected_laps):
+    for selected_lap, (driver, color, current_row) in zip(selected_laps, driver_samples):
         telemetry = selected_lap["telemetry"]
-        color = colors[index % len(colors)]
         if "X" not in telemetry or "Y" not in telemetry:
             continue
         fig_map.add_trace(go.Scatter(
             x=telemetry["X"],
             y=telemetry["Y"],
             mode="lines",
-            name=selected_lap["driver"],
+            name=driver,
             line=dict(color=color),
         ))
-        current_index = (telemetry["Distance"] - current_distance).abs().idxmin()
-        current_row = telemetry.loc[current_index]
         fig_map.add_trace(go.Scatter(
             x=[current_row["X"]],
             y=[current_row["Y"]],
             mode="markers",
-            name=f"{selected_lap['driver']} position",
+            name=f"{driver} position",
             marker=dict(size=11, color=color),
             showlegend=False,
         ))
@@ -383,11 +386,19 @@ def render_replay(df, d1, d2, distances, elapsed):
     # Find the row closest to the slider position
     current_row = df.iloc[np.abs(distances - state.replay_distance).argmin()]
 
-    st.html(replay_dashboard_html(current_row, d1, d2))
-    st.caption(
-        f"Lap distance {current_row['Distance']:,.0f} m · "
-        "OpenF1 records whether the brake is pressed. Brake pressure is unavailable."
-    )
+    driver_samples = [
+        (
+            driver,
+            color,
+            {
+                channel: current_row.get(f"{driver}_{channel}")
+                for channel in ("Throttle", "Brake", "nGear", "RPM", "Speed")
+            },
+        )
+        for driver, color in ((d1, "#64e8fe"), (d2, "#ffb26e"))
+    ]
+    st.html(telemetry_dashboard_html(driver_samples))
+    st.caption(f"Lap distance {current_row['Distance']:,.0f} m · {BRAKE_TELEMETRY_NOTE}")
 
     # --- Layout for Visualizations ---
     col_map, col_chart = st.columns(2)

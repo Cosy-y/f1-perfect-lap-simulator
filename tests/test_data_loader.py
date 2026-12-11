@@ -150,6 +150,17 @@ class OpenF1LoaderTests(unittest.TestCase):
             any("all recorded laps" in item.value for item in app.subheader)
         )
         self.assertEqual(len(app.dataframe), 1)
+        dashboard = app.get("html")[0].proto.body
+        self.assertIn('aria-label="VER telemetry"', dashboard)
+        self.assertIn('aria-label="LEC telemetry"', dashboard)
+        self.assertIn("<strong>Off</strong>", dashboard)
+
+        scrubber = app.slider(key="qual_distance_2023_Bahrain Grand Prix_VER_1_LEC_1")
+        scrubber.set_value(20.0).run()
+        dashboard = app.get("html")[0].proto.body
+        self.assertIn("72%", dashboard)
+        self.assertIn("<strong>On</strong>", dashboard)
+        self.assertFalse(app.exception, str(app.exception))
 
     def test_replay_can_pause_finish_and_restart(self):
         self.sample_count = 40

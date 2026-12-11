@@ -72,14 +72,14 @@ _REPLAY_DASHBOARD_STYLE = """
 """
 
 
-def replay_dashboard_html(row, driver_1, driver_2):
+def telemetry_dashboard_html(driver_samples):
     cards = []
-    for driver, color in ((driver_1, "#64e8fe"), (driver_2, "#ffb26e")):
-        throttle = row.get(f"{driver}_Throttle")
-        brake = row.get(f"{driver}_Brake")
-        gear = row.get(f"{driver}_nGear")
-        rpm = row.get(f"{driver}_RPM")
-        speed = row[f"{driver}_Speed"]
+    for driver, color, row in driver_samples:
+        throttle = row.get("Throttle")
+        brake = row.get("Brake")
+        gear = row.get("nGear")
+        rpm = row.get("RPM")
+        speed = row.get("Speed")
 
         throttle_level = float(throttle) if pd.notna(throttle) else 0.0
         throttle_level = min(100.0, max(0.0, throttle_level))
@@ -89,6 +89,7 @@ def replay_dashboard_html(row, driver_1, driver_2):
         brake_class = " replay-dash__brake--pressed" if brake_pressed else ""
         gear_text = ("N" if gear == 0 else f"{gear:.0f}") if pd.notna(gear) else "—"
         rpm_text = f"{rpm:,.0f}" if pd.notna(rpm) else "—"
+        speed_text = f"{speed:.0f}" if pd.notna(speed) else "—"
 
         cards.append(f"""
 <section class="replay-dash" aria-label="{escape(driver)} telemetry"
@@ -99,7 +100,7 @@ def replay_dashboard_html(row, driver_1, driver_2):
             <span class="replay-dash__label">Gear</span>
             <strong class="replay-dash__gear">{gear_text}</strong>
             <span class="replay-dash__rpm">{rpm_text} RPM</span>
-            <strong class="replay-dash__speed">{speed:.0f}</strong>
+            <strong class="replay-dash__speed">{speed_text}</strong>
             <span class="replay-dash__label">km/h</span>
         </div>
     </div>
