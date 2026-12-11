@@ -15,6 +15,87 @@ from data_loader import (
 from visualizer import telemetry_dashboard_html
 
 BRAKE_TELEMETRY_NOTE = "OpenF1 records whether the brake is pressed. Brake pressure is unavailable."
+SEEK_SECONDS = 5
+
+
+def show_lap_scrubber(key, distances, elapsed, max_distance, render, *render_args):
+    state = st.session_state
+    distance_key = f"{key}_distance"
+    clock_key = f"{key}_started_at"
+    slider_key = f"{key}_scrubber"
+    end_time = float(np.interp(max_distance, distances, elapsed))
+    if state.get("active_scrubber") != key:
+        previous_key = state.get("active_scrubber")
+        state.pop(f"{previous_key}_started_at", None)
+        state.pop(f"{previous_key}_distance", None)
+        state.pop(clock_key, None)
+        state.active_scrubber = key
+        state[distance_key] = 0.0
+
+    def playback_time(now):
+        started_at = state.get(clock_key)
+        if started_at is None:
+            return float(np.interp(state[distance_key], distances, elapsed))
+        return now - started_at
+
+    def seek_time(target, now, playing):
+        target = float(np.clip(target, 0, end_time))
+        state[distance_key] = (
+            max_distance if target >= end_time else float(np.interp(target, elapsed, distances))
+        )
+        if playing and target < end_time:
+            state[clock_key] = now - target
+        else:
+            state.pop(clock_key, None)
+
+    def play():
+        now = monotonic()
+        current = playback_time(now)
+        seek_time(0.0 if current >= end_time else current, now, playing=True)
+
+    def pause():
+        now = monotonic()
+        seek_time(playback_time(now), now, playing=False)
+
+    def jump(offset):
+        now = monotonic()
+        seek_time(playback_time(now) + offset, now, playing=clock_key in state)
+
+    playing = clock_key in state
+    rewind, play_column, pause_column, forward = st.columns(4)
+    rewind.button(f"Rewind {SEEK_SECONDS} s", key=f"{key}_rewind", on_click=jump, args=(-SEEK_SECONDS,))
+    play_column.button("Play", key=f"{key}_play", on_click=play, disabled=playing)
+    pause_column.button("Pause", key=f"{key}_pause", on_click=pause, disabled=not playing)
+    forward.button(f"Fast Forward {SEEK_SECONDS} s", key=f"{key}_forward", on_click=jump, args=(SEEK_SECONDS,))
+
+    @st.fragment(run_every=0.25 if playing else None)
+    def render_frame():
+        if clock_key in state:
+            current = playback_time(monotonic())
+            if current >= end_time:
+                seek_time(end_time, monotonic(), playing=False)
+                st.rerun()
+            state[distance_key] = float(np.interp(current, elapsed, distances))
+            st.progress(state[distance_key] / max_distance, text="Lap playback")
+            st.caption("Pause to scrub to a different point.")
+        else:
+            state[slider_key] = state[distance_key]
+
+            def seek():
+                if clock_key not in state:
+                    state[distance_key] = state[slider_key]
+
+            st.slider(
+                "Scrub through lap distance (meters)",
+                min_value=0.0,
+                max_value=max_distance,
+                step=1.0,
+                key=slider_key,
+                on_change=seek,
+            )
+        render(state[distance_key], *render_args)
+
+    render_frame()
 
 
 def render_qualifying_comparison(session, year, gp):
@@ -46,6 +127,7 @@ def render_qualifying_comparison(session, year, gp):
         key=f"qual_drivers_{year}_{gp}",
     )
     if not selected_drivers:
+        st.session_state.pop("active_scrubber", None)
         st.info("Select at least one driver to view telemetry.")
         return
 
@@ -134,15 +216,27 @@ def render_qualifying_comparison(session, year, gp):
         f"{selected_lap['driver']}_{selected_lap['lap_number']}"
         for selected_lap in selected_laps
     )
-    current_distance = st.slider(
-        "Scrub through the selected laps (meters)",
-        min_value=0.0,
-        max_value=max_distance,
-        value=0.0,
-        step=10.0,
-        key=f"qual_distance_{year}_{gp}_{selection_key}",
+    reference = selected_laps[0]["telemetry"]
+    elapsed = (reference["Time"] - reference["Time"].iloc[0]).dt.total_seconds().to_numpy()
+    comparison_key = f"qual_{year}_{gp}_{selection_key}"
+    st.subheader("Qualifying telemetry comparison (all recorded laps)")
+    show_lap_scrubber(
+        comparison_key,
+        reference["Distance"].to_numpy(),
+        elapsed,
+        max_distance,
+        render_qualifying_frame,
+        selected_laps,
+        available_channels,
+        selected_channels,
+        channel_labels,
+        comparison_key,
     )
 
+
+def render_qualifying_frame(
+    current_distance, selected_laps, available_channels, selected_channels, channel_labels, key
+):
     colors = qualitative.Plotly
     driver_samples = []
     selected_summaries = []
@@ -161,7 +255,6 @@ def render_qualifying_comparison(session, year, gp):
                 summary[channel] = current_row[channel]
         selected_summaries.append(summary)
 
-    st.subheader("Qualifying telemetry comparison (all recorded laps)")
     st.html(telemetry_dashboard_html(driver_samples))
     st.caption(BRAKE_TELEMETRY_NOTE)
     st.dataframe(pd.DataFrame(selected_summaries), use_container_width=True)
@@ -231,7 +324,7 @@ def render_qualifying_comparison(session, year, gp):
             st.plotly_chart(
                 fig,
                 use_container_width=True,
-                key=f"qual_chart_{year}_{gp}_{selection_key}_{channel}",
+                key=f"{key}_chart_{channel}",
             )
 
 st.set_page_config(page_title="F1 Interactive Session Replay", page_icon="🏎️", layout="wide")
@@ -267,7 +360,6 @@ else:
     load_clicked = st.sidebar.button("Initialize Replay Session", key="init_replay")
 
 if session_type == "Q":
-    st.session_state.pop("replay_started_at", None)
     requested_session = (year, gp.strip())
     if load_qualifying_clicked or "qualifying_session" not in st.session_state:
         with st.spinner("Loading qualifying laps and telemetry..."):
@@ -291,6 +383,7 @@ if session_type == "Q":
             gp.strip(),
         )
     else:
+        st.session_state.pop("active_scrubber", None)
         st.info("Load the selected Grand Prix to choose drivers and qualifying laps.")
     st.stop()
 
@@ -307,8 +400,8 @@ if load_clicked or "replay_df" not in st.session_state:
             st.session_state["replay_df"] = df
             st.session_state["d1"] = driver_1.strip().upper()
             st.session_state["d2"] = driver_2.strip().upper()
+            st.session_state.pop("active_scrubber", None)
             st.session_state.pop("replay_started_at", None)
-            st.session_state["replay_distance"] = 0.0
             st.success("Replay session initialized successfully!")
         except Exception as e:
             st.error(f"Initialization error: {e}")
@@ -328,63 +421,11 @@ def show_replay(df, d1, d2):
     st.divider()
     st.subheader("📍 Lap Replay Scrubber")
 
-    state = st.session_state
-    state.setdefault("replay_distance", 0.0)
-
-    def toggle_playback():
-        if state.get("replay_started_at") is None:
-            if state.replay_distance >= max_dist:
-                state.replay_distance = 0.0
-            state.replay_started_at = monotonic() - np.interp(
-                state.replay_distance, distances, elapsed
-            )
-        else:
-            state.pop("replay_started_at")
-
-    playing = state.get("replay_started_at") is not None
-    st.button(
-        "Pause" if playing else "Play",
-        key="replay_play_pause",
-        on_click=toggle_playback,
-    )
-    replay_fragment = st.fragment(render_replay, run_every=0.25 if playing else None)
-    replay_fragment(df, d1, d2, distances, elapsed)
+    show_lap_scrubber("replay", distances, elapsed, max_dist, render_replay, df, d1, d2)
 
 
-def render_replay(df, d1, d2, distances, elapsed):
-    state = st.session_state
-    max_dist = float(distances[-1])
-    started_at = state.get("replay_started_at")
-
-    if started_at is not None:
-        playback_time = monotonic() - started_at
-        if playback_time >= elapsed[-1]:
-            state.replay_distance = max_dist
-            state.pop("replay_started_at")
-            st.rerun()
-        index = np.searchsorted(elapsed, playback_time, side="right") - 1
-        state.replay_distance = float(distances[max(0, index)])
-        st.progress(state.replay_distance / max_dist, text="Lap playback")
-        st.caption("Pause to scrub to a different point.")
-    else:
-        # Keep browser widget updates separate from the playback clock and position.
-        state.replay_scrubber = state.replay_distance
-
-        def seek():
-            if state.get("replay_started_at") is None:
-                state.replay_distance = state.replay_scrubber
-
-        st.slider(
-            "Scrub through lap distance (meters)",
-            min_value=0.0,
-            max_value=max_dist,
-            step=10.0,
-            key="replay_scrubber",
-            on_change=seek,
-        )
-
-    # Find the row closest to the slider position
-    current_row = df.iloc[np.abs(distances - state.replay_distance).argmin()]
+def render_replay(current_distance, df, d1, d2):
+    current_row = df.iloc[(df["Distance"] - current_distance).abs().argmin()]
 
     driver_samples = [
         (
