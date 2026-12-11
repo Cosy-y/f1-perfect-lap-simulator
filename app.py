@@ -1,5 +1,4 @@
 # app.py
-import os
 import streamlit as st
 import plotly.graph_objects as go
 from plotly.colors import qualitative
@@ -7,50 +6,27 @@ import pandas as pd
 from data_loader import (
     get_qualifying_lap_choices,
     get_qualifying_lap_telemetry,
-    get_qualifying_phase_laps,
     load_qualifying_session,
     load_replay_telemetry,
 )
 
 
-def configure_fastf1_credentials():
-    try:
-        secrets = st.secrets
-        username = secrets.get("F1_USERNAME")
-        password = secrets.get("F1_PASSWORD")
-    except FileNotFoundError:
-        return
-
-    if username and password:
-        os.environ["F1_USERNAME"] = str(username)
-        os.environ["F1_PASSWORD"] = str(password)
-
-
-def render_qualifying_comparison(session, year, gp, phase):
-    try:
-        phase_laps = get_qualifying_phase_laps(session, phase)
-    except ValueError as error:
-        st.error(str(error))
-        return
-
-    if phase_laps is None:
-        st.warning(f"{phase} was not held for this qualifying session.")
-        return
-
-    if "Abbreviation" not in session.results:
+def render_qualifying_comparison(session, year, gp):
+    drivers = session["drivers"]
+    if "name_acronym" not in drivers:
         st.error("Driver abbreviations are unavailable for this qualifying session.")
         return
 
-    driver_codes = session.results["Abbreviation"].dropna().astype(str).tolist()
+    driver_codes = drivers["name_acronym"].dropna().astype(str).tolist()
     choices_by_driver = {
-        driver: get_qualifying_lap_choices(phase_laps, driver)
+        driver: get_qualifying_lap_choices(session, driver)
         for driver in driver_codes
     }
     available_drivers = [
         driver for driver in driver_codes if choices_by_driver[driver]
     ]
     if not available_drivers:
-        st.warning(f"No completed laps are available in {phase}.")
+        st.warning("No completed qualifying laps are available for this session.")
         return
 
     preferred_drivers = [
@@ -61,14 +37,14 @@ def render_qualifying_comparison(session, year, gp, phase):
         "Drivers to compare",
         options=available_drivers,
         default=defaults,
-        key=f"qual_drivers_{year}_{gp}_{phase}",
+        key=f"qual_drivers_{year}_{gp}",
     )
     if not selected_drivers:
         st.info("Select at least one driver to view telemetry.")
         return
 
     selected_laps = []
-    lap_columns = st.columns(3)
+    lap_columns = st.columns(min(len(selected_drivers), 3))
     telemetry_cache = st.session_state.setdefault("qualifying_telemetry_cache", {})
     for index, driver in enumerate(selected_drivers):
         lap_choices = choices_by_driver[driver]
@@ -78,18 +54,20 @@ def render_qualifying_comparison(session, year, gp, phase):
                 f"{driver} lap",
                 options=list(labels),
                 format_func=lambda value, labels=labels: labels[value],
-                key=f"qual_lap_{year}_{gp}_{phase}_{driver}",
+                key=f"qual_lap_{year}_{gp}_{driver}",
             )
-        telemetry_key = (year, gp, phase, int(lap_index))
-        lap = phase_laps.loc[lap_index]
+        telemetry_key = (year, gp, driver, int(lap_index))
         if telemetry_key not in telemetry_cache:
-            _, telemetry = get_qualifying_lap_telemetry(phase_laps, lap_index)
-            telemetry_cache[telemetry_key] = telemetry
-        telemetry = telemetry_cache[telemetry_key]
+            telemetry_cache[telemetry_key] = get_qualifying_lap_telemetry(
+                session,
+                driver,
+                lap_index,
+            )
+        lap, telemetry = telemetry_cache[telemetry_key]
         selected_laps.append({
             "driver": driver,
-            "lap_number": int(lap["LapNumber"]),
-            "lap_time": lap["LapTime"],
+            "lap_number": int(lap["lap_number"]),
+            "lap_time": pd.Timedelta(seconds=float(lap["lap_duration"])),
             "telemetry": telemetry,
         })
 
@@ -112,8 +90,7 @@ def render_qualifying_comparison(session, year, gp, phase):
                 available_channels.append(channel)
 
     preferred_channels = [
-        "Speed", "Throttle", "Brake", "nGear", "RPM", "DRS",
-        "X", "Y", "Z", "RelativeDistance", "DistanceToDriverAhead", "Status",
+        "Speed", "Throttle", "Brake", "nGear", "RPM", "DRS", "X", "Y", "Z",
     ]
     channel_labels = {
         "Speed": "Speed (km/h)",
@@ -136,7 +113,7 @@ def render_qualifying_comparison(session, year, gp, phase):
         "Telemetry channels to compare",
         options=available_channels,
         default=available_channels,
-        key=f"qual_channels_{year}_{gp}_{phase}_{hash(tuple(available_channels))}",
+        key=f"qual_channels_{year}_{gp}_{hash(tuple(available_channels))}",
     )
 
     max_distance = min(
@@ -157,7 +134,7 @@ def render_qualifying_comparison(session, year, gp, phase):
         max_value=max_distance,
         value=0.0,
         step=10.0,
-        key=f"qual_distance_{year}_{gp}_{phase}_{selection_key}",
+        key=f"qual_distance_{year}_{gp}_{selection_key}",
     )
 
     selected_summaries = []
@@ -175,7 +152,7 @@ def render_qualifying_comparison(session, year, gp, phase):
                 summary[channel] = current_row[channel]
         selected_summaries.append(summary)
 
-    st.subheader(f"{phase} telemetry comparison")
+    st.subheader("Qualifying telemetry comparison (all recorded laps)")
     st.dataframe(pd.DataFrame(selected_summaries), use_container_width=True)
 
     colors = qualitative.Plotly
@@ -247,28 +224,30 @@ def render_qualifying_comparison(session, year, gp, phase):
             st.plotly_chart(
                 fig,
                 use_container_width=True,
-                key=f"qual_chart_{year}_{gp}_{phase}_{selection_key}_{channel}",
+                key=f"qual_chart_{year}_{gp}_{selection_key}_{channel}",
             )
 
 st.set_page_config(page_title="F1 Interactive Session Replay", page_icon="🏎️", layout="wide")
 
 st.title("🏎️ F1 Interactive Lap Replay & Telemetry Inspector")
-st.write("Compare lap telemetry across qualifying drivers, or replay a fastest lap from another session.")
+st.write(
+    "Compare qualifying telemetry or replay fastest laps. Historical OpenF1 data "
+    "is free from 2023 onward; qualifying laps are not split into Q1, Q2, and Q3."
+)
 
 # --- Sidebar Inputs ---
 st.sidebar.header("Session Selector")
-year = st.sidebar.selectbox("Select Year", [2024, 2023, 2022], index=0, key="replay_year")
+year_options = list(range(pd.Timestamp.now().year, 2022, -1))
+year = st.sidebar.selectbox(
+    "Select Year",
+    year_options,
+    index=len(year_options) - 1,
+    key="replay_year",
+)
 gp = st.sidebar.text_input("Grand Prix", "Bahrain Grand Prix", key="replay_gp")
 session_type = st.sidebar.selectbox("Session Type", ["Q", "R", "FP1", "FP2", "FP3"], key="replay_session")
-qualifying_phase = None
 
 if session_type == "Q":
-    qualifying_phase = st.sidebar.selectbox(
-        "Qualifying Phase",
-        ["Q1", "Q2", "Q3"],
-        index=2,
-        key="replay_qualifying_phase",
-    )
     load_qualifying_clicked = st.sidebar.button(
         "Load Qualifying Session",
         key="init_qualifying",
@@ -283,7 +262,6 @@ else:
 if session_type == "Q":
     requested_session = (year, gp.strip())
     if load_qualifying_clicked or "qualifying_session" not in st.session_state:
-        configure_fastf1_credentials()
         with st.spinner("Loading qualifying laps and telemetry..."):
             try:
                 previous_session_key = st.session_state.get("qualifying_session_key")
@@ -303,16 +281,15 @@ if session_type == "Q":
             st.session_state["qualifying_session"],
             year,
             gp.strip(),
-            qualifying_phase,
         )
     else:
         st.info("Load the selected Grand Prix to choose drivers and qualifying laps.")
     st.stop()
 
 if load_clicked or "replay_df" not in st.session_state:
-    with st.spinner("Fetching high-frequency telemetry and track geometry..."):
+    with st.spinner("Loading OpenF1 telemetry and track geometry..."):
         try:
-            df, lap1, lap2, session = load_replay_telemetry(
+            df = load_replay_telemetry(
                 year,
                 gp.strip(),
                 session_type,
