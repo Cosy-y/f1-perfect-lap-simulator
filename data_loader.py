@@ -334,17 +334,31 @@ def _get_fastest_lap(session, laps, driver_code):
 
 
 def _interpolate_lap(telemetry, distance_grid, driver_code):
-    return {
+    distances = telemetry["Distance"].to_numpy()
+    replay = {
         f"{driver_code}_Speed": np.interp(
-            distance_grid, telemetry["Distance"], telemetry["Speed"]
+            distance_grid, distances, telemetry["Speed"]
         ),
         f"{driver_code}_X": np.interp(
-            distance_grid, telemetry["Distance"], telemetry["X"]
+            distance_grid, distances, telemetry["X"]
         ),
         f"{driver_code}_Y": np.interp(
-            distance_grid, telemetry["Distance"], telemetry["Y"]
+            distance_grid, distances, telemetry["Y"]
         ),
     }
+    # Use the nearest recorded inputs so the grid never invents pedal or gear values.
+    right = np.searchsorted(distances, distance_grid).clip(1, len(distances) - 1)
+    left = right - 1
+    nearest = np.where(
+        distance_grid - distances[left] <= distances[right] - distance_grid,
+        left,
+        right,
+    )
+    for channel in ("Throttle", "Brake", "nGear", "RPM"):
+        if channel in telemetry:
+            values = pd.to_numeric(telemetry[channel], errors="coerce").to_numpy()
+            replay[f"{driver_code}_{channel}"] = values[nearest]
+    return replay
 
 
 @lru_cache(maxsize=8)

@@ -12,6 +12,7 @@ from data_loader import (
     load_qualifying_session,
     load_replay_telemetry,
 )
+from visualizer import replay_dashboard_html
 
 
 def render_qualifying_comparison(session, year, gp):
@@ -365,11 +366,11 @@ def render_replay(df, d1, d2):
     # Find the row closest to the slider position
     current_row = df.iloc[np.abs(distances - current_distance).argmin()]
 
-    # Display Live Metrics at current distance point
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Distance into Lap", f"{current_row['Distance']:.1f} m")
-    m2.metric(f"{d1} Speed", f"{current_row[f'{d1}_Speed']:.1f} km/h")
-    m3.metric(f"{d2} Speed", f"{current_row[f'{d2}_Speed']:.1f} km/h")
+    st.html(replay_dashboard_html(current_row, d1, d2))
+    st.caption(
+        f"Lap distance {current_row['Distance']:,.0f} m · "
+        "OpenF1 records whether the brake is pressed. Brake pressure is unavailable."
+    )
 
     # --- Layout for Visualizations ---
     col_map, col_chart = st.columns(2)

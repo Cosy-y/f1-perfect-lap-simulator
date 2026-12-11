@@ -81,8 +81,8 @@ class OpenF1LoaderTests(unittest.TestCase):
                     "date": date,
                     "speed": 100 + index,
                     "throttle": 70 + index,
-                    "brake": 0,
-                    "n_gear": 4,
+                    "brake": 100 if index >= 2 else 0,
+                    "n_gear": 5 if index >= 2 else 4,
                     "rpm": 9000 + index,
                     "drs": 0,
                 })
@@ -132,6 +132,10 @@ class OpenF1LoaderTests(unittest.TestCase):
             "LEC_Speed",
             "LEC_Y",
         }.issubset(replay.columns))
+        self.assertEqual(replay["VER_Throttle"].iloc[0], 70)
+        self.assertEqual(replay["VER_RPM"].iloc[0], 9000)
+        self.assertEqual(replay["VER_Brake"].tolist(), [0, 0, 100])
+        self.assertEqual(replay["VER_nGear"].tolist(), [4, 4, 5])
 
     def test_rejects_years_without_openf1_historical_data(self):
         with self.assertRaisesRegex(ValueError, "2023 season onward"):
@@ -154,6 +158,11 @@ class OpenF1LoaderTests(unittest.TestCase):
         app_path = Path(__file__).resolve().parents[1] / "app.py"
         app = AppTest.from_file(str(app_path)).run(timeout=10)
         app.selectbox(key="replay_session").set_value("R").run()
+        dashboard = app.get("html")[0].proto.body
+        self.assertIn('aria-label="VER telemetry"', dashboard)
+        self.assertIn('aria-label="LEC telemetry"', dashboard)
+        self.assertIn("70%", dashboard)
+        self.assertIn("<strong>Off</strong>", dashboard)
         slider = app.slider(key="replay_distance")
         end = slider.max
         slider.set_value(10.0).run()
@@ -174,6 +183,7 @@ class OpenF1LoaderTests(unittest.TestCase):
         app.run()
         self.assertEqual(app.slider(key="replay_distance").value, end)
         self.assertEqual(app.button(key="replay_play_pause").label, "Play")
+        self.assertIn("<strong>On</strong>", app.get("html")[0].proto.body)
 
         app.button(key="replay_play_pause").click().run()
         self.assertLess(app.slider(key="replay_distance").value, end)
